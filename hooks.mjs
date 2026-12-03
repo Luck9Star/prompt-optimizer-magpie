@@ -341,6 +341,8 @@ export async function onRequest(body, ctx) {
 
     const origUnits = countUnits(orig), outUnits = countUnits(out);
     const audit = { ...input, out: out.length, outUnits, newText: out, markCache: fromCache };
+    const bad = outputFormatError(out);
+    if (bad) return pass("output-format", { ...audit, errorMsg: bad });
     const maxUnits = guardCeiling(origUnits, o);
     if (outUnits < origUnits * 0.4) return pass("output-guard-short", audit);
     if (outUnits > maxUnits) return pass("output-guard-long", audit);
@@ -428,6 +430,27 @@ async function completion(o, system, user, signal) {
 }
 
 const cjkRatio = (s) => ((s.match(/[㐀-鿿]/g) || []).length) / Math.max(s.length, 1);
+
+// Output-format guard (shared by fresh and cached outputs, runs before the
+// unit/token guards so an incident is identifiable as "output-format").
+// Patterns of model-template echo: the request's own user message echoed
+// verbatim — a standalone JSON object holding only a string "originalPrompt"
+// (what every template serializes; a preceding preamble line is allowed) —
+// and a whole-line [tpl:/[passthrough] control marker, complete, stray or
+// truncated (`[tpl:`, `[tpl:basi`). Multi-field JSON and inline prose
+// mentions (`{"originalPrompt":"…"}` quoted in a line, `[tpl:basic] 表示…`)
+// stay accepted. Returns an audit tag or undefined.
+const outputFormatError = (out) => {
+  // JSON string: no raw control chars; `\` only via the legal escapes.
+  const echo = /^[ \t]*\{[ \t\r\n]*"originalPrompt"[ \t\r\n]*:[ \t\r\n]*"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"[ \t\r\n]*\}[ \t]*\r?$/m.exec(out);
+  if (echo) {
+    if (echo[0].trim() === out.trim()) return "originalPrompt-echo";
+    // A partial match that still parses as JSON means the echo is nested inside a larger document.
+    try { JSON.parse(out); } catch { return "originalPrompt-echo"; }
+  }
+  if (/^[ \t]*\[(?:tpl:(?:basic|professional|planning)?|passthrough)\][ \t]*\r?$/im.test(out)) return "control-line-leak";
+  if (/^[ \t]*\[tpl:[A-Za-z]*[ \t]*\r?$/im.test(out)) return "control-line-leak";
+};
 
 // Output-guard ceiling (hooks.mjs guardRatioLimit) and the pre-call
 // input-too-long check share this one formula.
