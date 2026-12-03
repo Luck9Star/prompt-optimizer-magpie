@@ -7,12 +7,15 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { onRequest } from "../hooks.mjs";
 import { assignRollout } from "../lib/rollout.mjs";
+import { mergedSystemPrompt } from "../lib/prompts.mjs";
 import { getTemplate } from "../templates/index.mjs";
 
 const orig = "请帮我整理项目需求";
 const rewritten = "请列出项目需求，并整理成三段说明。";
 const body = { tools: [{}], messages: [{ role: "user", content: orig }] };
 const completion = content => ({ ok: true, json: async () => ({ choices: [{ message: { content } }] }) });
+// merged protocol answers carry the [tpl:] marker; the standard template's raw rewrite must not.
+const mergedAnswer = (req, text) => completion(JSON.parse(req.body).messages[0].content === mergedSystemPrompt("") ? `[tpl:professional]\n${text}` : text);
 
 function context(t, options = {}) {
   const dir = mkdtempSync(join(tmpdir(), "pom-hook-"));
@@ -152,10 +155,10 @@ test("rollout uses true passthrough, honors configured arms, and keeps missing s
   const c = { ...context(t, { gatewayUrl: "http://rollout.invalid", optimizerMode: "auto", dryRun: true, cacheTtlMs: 0 }),
     agent: "cli", session: "TEST-SESSION-MUST-NOT-BE-LOGGED" };
   const paths = [];
-  t.mock.method(globalThis, "fetch", async url => {
+  t.mock.method(globalThis, "fetch", async (url, req) => {
     paths.push(new URL(url).pathname);
     if (url.endsWith("systemone")) return { ok: true, json: async () => ({ answers: { noul: { choice: "new_task", confidence: 1 } } }) };
-    return completion(`[tpl:professional]\n${rewritten}`);
+    return mergedAnswer(req, rewritten);
   });
   const base = { experimentId: "demo", agents: ["cli"], autoPercent: 0, mergedPercent: 0 };
   c.options.rollout = { ...base, mergedPercent: 40, autoPercent: 40 };

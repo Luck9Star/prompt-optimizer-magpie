@@ -120,6 +120,7 @@ magpie plugin options prompt-optimizer-magpie '{
 - 长度上下限按**词元数**而非字符数（中文 1 字 = 1 词元，连续英文单词/数字/标识符 = 1 词元，标点空白不计）：JS `.length` 按 UTF-16 code unit 计数，天然低估中文、高估英文，同一护栏对两种语言宽严不一；
 - 下限 `0.4×` 原文词元（防止越改越短）；上限 `clamp(guardRatioLimit × 原文词元, 60, 2000)`，倍率默认 `10` 可配（配置页 `guardRatioLimit`）——短需求给足结构化扩写空间（60 词元保底，实测 17 字需求 → 552 字提示词是期望效果），长输入最多扩 N 倍且封顶 2000 词元。生产事故驱动：182 字中文原文 → 612 字优质改写曾被字符级 ×3 上限误杀；
 - 护栏触发细分为三个 reason，统计页红色分组可观测：`output-guard-short`（低于下限）/ `output-guard-long`（超上限）/ `output-guard-tokens`（token 校验失败）。
+- 输出格式护栏（新结果与缓存命中共用，先于长度/token 护栏）：改写正文出现整段独立的单字段 JSON 对象 `{"originalPrompt":"…"}`（即模板回显请求本身，允许此前有前言行）、或任一整行为 `[tpl:…]`（含残缺 `[tpl:` / `[tpl:basi`）/`[passthrough]` 控制标记 → `output-format` 回退放行（红色分组，附 `errorMsg`：originalPrompt-echo / control-line-leak）；多字段 JSON、句中引用的 `{"originalPrompt":"…"}` 与 `[tpl:basic] 表示…` 提及不受影响。
 
 替换只动最后一条 user 消息中**唯一匹配**的用户原文 span：先逐字匹配，失败后空白规范化匹配；零命中或多重命中一律放行，绝不用 `ctx.query` 整段覆盖。
 
@@ -134,7 +135,7 @@ magpie plugin options prompt-optimizer-magpie '{
 钩子将审计事件写入 `~/.config/magpie/prompt-optimizer-magpie/stats/YYYY-MM-DD.ndjson`（本地时区日文件，按事件追加，写失败静默；数据目录在包外，update 不丢）。默认在 `optimized` / `dry-run` / `output-guard*` / `no-span` / `decide` 事件上附带先脱敏、再截断的文本（`orig`/`rewritten`，默认 600 字），插件层可直接审计每次改写质量；`logRewrites: false` 可关闭。新增判定/失败归因字段（有值才写）：`decideVerdict` / `decideConfidence`（`decide` 事件记被拒判定，`summary` 记被接受判定）、`bypassPrefixHit`（命中的放行前缀）、`deciderError`（`deciderHttpStatus` 0.2.8 起已有）、`errorKind` / `errorMsg`、`budgets`（`budget-short` 的预算算式）。
 
 **机器旁路**：`bypassAnchors` 开头命中 → `bypass-anchor`；`bypassWrappers` 开标签命中 → `bypass-wrapper`。二者都只看剥离前导噪声后的开头，正文中间出现不命中。**宿主取消**：宿主已取消本钩子时，若 `deciderTimeoutMs + optimizeTimeoutMs + 1000 > gatewayTimeoutMs`，记 `budget-short` 并附 `budgets`（如 `2500+25000>25000`），否则记 `host-abort`；未声明 `gatewayTimeoutMs` 按 1000 计。该标签只表示「宿主取消 + 所声明的预算装不下所声明的超时」，不证明取消由预算导致。
-`action`/`reason` 覆盖：`pass`（disabled / subagent / self-loop / bypass-model / bypass-anchor / bypass-wrapper / origin / bypass-prefix / no-tools / not-turn / no-user-text / short-text / too-long / host-abort / budget-short / no-decider-followup / optimize-fail / optimize-empty / output-guard-short / output-guard-long / output-guard-tokens / merged-fail / merged-passthrough / merged-circuit-open / error）、`decide`（decider-fail / decider-fail-rule / decider-fail-merged / followup / low-confidence）、`optimize`（dry-run / optimized / merged-optimized / cache-hit / no-span）。
+`action`/`reason` 覆盖：`pass`（disabled / subagent / self-loop / bypass-model / bypass-anchor / bypass-wrapper / origin / bypass-prefix / no-tools / not-turn / no-user-text / short-text / too-long / host-abort / budget-short / no-decider-followup / optimize-fail / optimize-empty / output-guard-short / output-guard-long / output-guard-tokens / output-format / merged-fail / merged-passthrough / merged-circuit-open / error）、`decide`（decider-fail / decider-fail-rule / decider-fail-merged / followup / low-confidence）、`optimize`（dry-run / optimized / merged-optimized / cache-hit / no-span）。
 
 决策失败后，已有助手回复的线程直接放行；首轮按实际降级路径记录 `decider-fail-rule` 或 `decider-fail-merged`。Responses 携带 `previous_response_id` 时直接放行。每个请求只上报一次终态；实际回写报 `ready` 并附返回请求体的 UTF-8 字节数，干跑或普通放行报 `skipped, 0`，最终模型调用失败报 `unavailable, 0`。
 
